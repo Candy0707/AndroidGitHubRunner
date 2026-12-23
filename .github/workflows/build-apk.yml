@@ -24,7 +24,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y patchelf curl dpkg
 
-      - name: Fetch Termux proot & libtalloc (arm64-v8a) and patch ELF
+      - name: Fetch Termux proot, libtalloc & libandroid-shmem (arm64-v8a) and patch ELF
         run: |
           set -euo pipefail
 
@@ -50,16 +50,20 @@ jobs:
 
           PROOT_DEB_REL=$(get_deb_path "proot")
           TALLOC_DEB_REL=$(get_deb_path "libtalloc")
+          SHMEM_DEB_REL=$(get_deb_path "libandroid-shmem")
 
           echo "找到 proot: ${PROOT_DEB_REL}"
           echo "找到 libtalloc: ${TALLOC_DEB_REL}"
+          echo "找到 libandroid-shmem: ${SHMEM_DEB_REL}"
 
           curl -fsSL "${REPO_BASE}/${PROOT_DEB_REL}" -o "${WORKDIR}/proot.deb"
           curl -fsSL "${REPO_BASE}/${TALLOC_DEB_REL}" -o "${WORKDIR}/talloc.deb"
+          curl -fsSL "${REPO_BASE}/${SHMEM_DEB_REL}" -o "${WORKDIR}/shmem.deb"
 
           mkdir -p "${WORKDIR}/extract"
           dpkg-deb -x "${WORKDIR}/proot.deb" "${WORKDIR}/extract"
           dpkg-deb -x "${WORKDIR}/talloc.deb" "${WORKDIR}/extract"
+          dpkg-deb -x "${WORKDIR}/shmem.deb" "${WORKDIR}/extract"
 
           USR_DIR="${WORKDIR}/extract/data/data/com.termux/files/usr"
 
@@ -71,17 +75,47 @@ jobs:
           TALLOC_SO=$(find "${USR_DIR}/lib" -maxdepth 1 -type f -name "libtalloc.so*" | head -n 1)
           cp -L "${TALLOC_SO}" "${JNILIB_DIR}/libtalloc.so"
 
+          # 取得 libandroid-shmem 實體檔 (Termux proot 模擬 System V 共享記憶體所需)
+          SHMEM_SO=$(find "${USR_DIR}/lib" -maxdepth 1 -type f -name "libandroid-shmem.so*" | head -n 1)
+          cp -L "${SHMEM_SO}" "${JNILIB_DIR}/libandroid-shmem.so"
+
           # 關鍵修補：
-          # Android jniLibs 只允許 lib*.so 結尾，不允許 .so.2
-          # 使用 patchelf 將 libproot.so 的依賴從 libtalloc.so.2 改指向 libtalloc.so
+          # Android jniLibs 只允許 lib*.so 結尾，不允許 .so.2 等版本後綴
+          # 使用 patchelf 將 libproot.so 的依賴從 libtalloc.so.2 改指向 libtalloc.so，
+          # 並移除所有 .so 內部的 Termux rpath 避免動態連結異常
           patchelf --set-soname libtalloc.so "${JNILIB_DIR}/libtalloc.so"
+          patchelf --set-soname libandroid-shmem.so "${JNILIB_DIR}/libandroid-shmem.so"
           patchelf --replace-needed libtalloc.so.2 libtalloc.so "${JNILIB_DIR}/libproot.so" || true
           patchelf --remove-rpath "${JNILIB_DIR}/libproot.so" || true
           patchelf --remove-rpath "${JNILIB_DIR}/libtalloc.so" || true
+          patchelf --remove-rpath "${JNILIB_DIR}/libandroid-shmem.so" || true
 
           chmod 755 "${JNILIB_DIR}"/*.so
-          echo "=== 驗證 libproot.so 動態依賴 ==="
-          readelf -d "${JNILIB_DIR}/libproot.so" | grep NEEDED || true
+
+          # 自動依賴檢查：確認所有非 Android 系統內建的 NEEDED 函式庫皆已存在於 jniLibs
+          echo "=== 驗證原生執行檔與函式庫動態依賴 ==="
+          SYSTEM_LIBS="libc.so libdl.so libm.so liblog.so"
+          MISSING=0
+          for bin in "${JNILIB_DIR}/libproot.so" "${JNILIB_DIR}/libtalloc.so" "${JNILIB_DIR}/libandroid-shmem.so"; do
+            echo "檢查 $(basename "$bin"):"
+            NEEDED_LIST=$(readelf -d "$bin" | awk -F'[][]' '/NEEDED/ {print $2}')
+            for lib in $NEEDED_LIST; do
+              echo "  -> NEEDED: $lib"
+              if [[ " $SYSTEM_LIBS " == *" $lib "* ]]; then
+                continue
+              fi
+              if [ ! -f "${JNILIB_DIR}/${lib}" ]; then
+                echo "  [錯誤] 缺少相依函式庫：${lib}"
+                MISSING=1
+              fi
+            done
+          done
+
+          if [ "$MISSING" -ne 0 ]; then
+            echo "偵測到缺少必要原生函式庫，中止建置！"
+            exit 1
+          fi
+
           ls -lh "${JNILIB_DIR}"
 
       - name: Set up Gradle 8.9

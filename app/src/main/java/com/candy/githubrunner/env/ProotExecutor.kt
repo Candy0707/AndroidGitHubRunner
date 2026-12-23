@@ -8,7 +8,7 @@ import java.io.File
  *
  * 核心避坑設計：
  * 1. 從 nativeLibraryDir 呼叫偽裝成 .so 的 proot 執行檔，繞過 Android 10+ W^X 限制
- * 2. 外層設定 LD_LIBRARY_PATH 讓 proot 能載入 libtalloc.so
+ * 2. 外層設定 LD_LIBRARY_PATH 讓 proot 能載入 libtalloc.so 與 libandroid-shmem.so
  * 3. 內層使用 `/usr/bin/env -i` 徹底清空 Android 環境變數，避免 Bionic .so 汙染 Ubuntu glibc
  * 4. 注入 .NET 專用的 PRoot 防崩潰參數 (DOTNET_EnableWriteXorExecute=0 與 GCHeapHardLimit)
  */
@@ -27,14 +27,15 @@ class ProotExecutor(private val context: Context) {
         get() = context.applicationInfo.nativeLibraryDir
 
     /**
-     * 檢查 jniLibs 中的 proot 與相依函式庫是否皆已就緒
+     * 檢查 jniLibs 中的 proot 與所有相依函式庫是否皆已就緒
      */
     fun checkProotBinaries(): Result<Unit> {
         val proot = File(nativeLibDir, "libproot.so")
         val loader = File(nativeLibDir, "libproot_loader.so")
         val talloc = File(nativeLibDir, "libtalloc.so")
+        val shmem = File(nativeLibDir, "libandroid-shmem.so")
 
-        val missing = listOf(proot, loader, talloc).filterNot { it.exists() }
+        val missing = listOf(proot, loader, talloc, shmem).filterNot { it.exists() }
         return if (missing.isEmpty()) {
             Result.success(Unit)
         } else {
