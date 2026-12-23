@@ -1,0 +1,106 @@
+name: Build Android GitHub Runner APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Install build utilities (patchelf, dpkg-deb)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y patchelf curl dpkg
+
+      - name: Fetch Termux proot & libtalloc (arm64-v8a) and patch ELF
+        run: |
+          set -euo pipefail
+
+          REPO_BASE="https://packages-cf.termux.dev/apt/termux-main"
+          PACKAGES_URL="${REPO_BASE}/dists/stable/main/binary-aarch64/Packages"
+          WORKDIR="/tmp/termux-proot"
+          JNILIB_DIR="app/src/main/jniLibs/arm64-v8a"
+
+          mkdir -p "${WORKDIR}" "${JNILIB_DIR}"
+
+          echo "下載 Termux aarch64 套件索引..."
+          curl -fsSL "${PACKAGES_URL}" -o "${WORKDIR}/Packages"
+
+          # 從 Packages 索引解析指定套件的 .deb 路徑
+          get_deb_path() {
+            local pkg="$1"
+            awk -v pkg="$pkg" '
+              $0 == "Package: " pkg { found=1; next }
+              found && /^Filename: / { print $2; exit }
+              found && /^$/ { found=0 }
+            ' "${WORKDIR}/Packages"
+          }
+
+          PROOT_DEB_REL=$(get_deb_path "proot")
+          TALLOC_DEB_REL=$(get_deb_path "libtalloc")
+
+          echo "找到 proot: ${PROOT_DEB_REL}"
+          echo "找到 libtalloc: ${TALLOC_DEB_REL}"
+
+          curl -fsSL "${REPO_BASE}/${PROOT_DEB_REL}" -o "${WORKDIR}/proot.deb"
+          curl -fsSL "${REPO_BASE}/${TALLOC_DEB_REL}" -o "${WORKDIR}/talloc.deb"
+
+          mkdir -p "${WORKDIR}/extract"
+          dpkg-deb -x "${WORKDIR}/proot.deb" "${WORKDIR}/extract"
+          dpkg-deb -x "${WORKDIR}/talloc.deb" "${WORKDIR}/extract"
+
+          USR_DIR="${WORKDIR}/extract/data/data/com.termux/files/usr"
+
+          # 複製並改名為 Android jniLibs 允許打包的 lib*.so 格式
+          cp -L "${USR_DIR}/bin/proot" "${JNILIB_DIR}/libproot.so"
+          cp -L "${USR_DIR}/libexec/proot/loader" "${JNILIB_DIR}/libproot_loader.so"
+
+          # 取得 libtalloc 實體檔
+          TALLOC_SO=$(find "${USR_DIR}/lib" -maxdepth 1 -type f -name "libtalloc.so*" | head -n 1)
+          cp -L "${TALLOC_SO}" "${JNILIB_DIR}/libtalloc.so"
+
+          # 關鍵修補：
+          # Android jniLibs 只允許 lib*.so 結尾，不允許 .so.2
+          # 使用 patchelf 將 libproot.so 的依賴從 libtalloc.so.2 改指向 libtalloc.so
+          patchelf --set-soname libtalloc.so "${JNILIB_DIR}/libtalloc.so"
+          patchelf --replace-needed libtalloc.so.2 libtalloc.so "${JNILIB_DIR}/libproot.so" || true
+          patchelf --remove-rpath "${JNILIB_DIR}/libproot.so" || true
+          patchelf --remove-rpath "${JNILIB_DIR}/libtalloc.so" || true
+
+          chmod 755 "${JNILIB_DIR}"/*.so
+          echo "=== 驗證 libproot.so 動態依賴 ==="
+          readelf -d "${JNILIB_DIR}/libproot.so" | grep NEEDED || true
+          ls -lh "${JNILIB_DIR}"
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.9
+
+      - name: Build Debug APK
+        run: |
+          if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
+            ./gradlew assembleDebug --no-daemon
+          else
+            gradle assembleDebug --no-daemon
+          fi
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AndroidGitHubRunner-arm64-debug
+          path: app/build/outputs/apk/debug/*.apk
+          retention-days: 30

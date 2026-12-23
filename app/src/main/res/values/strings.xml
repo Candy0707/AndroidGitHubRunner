@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">GitHub Runner</string>
+    <string name="notification_channel_name">GitHub Runner 背景服務</string>
+    <string name="notification_channel_desc">顯示 Self-hosted Runner 連線與任務執行狀態</string>
+</resources>
