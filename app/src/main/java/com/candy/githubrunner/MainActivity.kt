@@ -13,6 +13,7 @@ import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
 import android.view.View
+import android.view.inputmethod.EditorInfo
 import android.widget.ScrollView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -28,16 +29,23 @@ import com.candy.githubrunner.databinding.ActivityMainBinding
 import com.candy.githubrunner.env.ProotExecutor
 import com.candy.githubrunner.env.RootfsInstaller
 import com.candy.githubrunner.service.RunnerService
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
- * 主介面：提供設定輸入、環境初始化、背景服務啟停、電池最佳化豁免與即時終端日誌檢視
+ * 主介面：提供設定輸入、環境初始化、背景服務啟停、電池最佳化豁免、
+ * 即時終端日誌檢視，以及動態執行 Ubuntu PRoot 指令（例如 apt install）
  */
 class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
     private lateinit var proot: ProotExecutor
     private lateinit var installer: RootfsInstaller
+
+    /** 追蹤目前正在執行的動態終端機指令任務，避免同時重複送出 */
+    private var shellCmdJob: Job? = null
 
     private val notificationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -123,6 +131,64 @@ class MainActivity : AppCompatActivity() {
 
         binding.btnClearLog.setOnClickListener {
             LogRepository.clear()
+        }
+
+        // 動態指令執行按鈕
+        binding.btnRunCmd.setOnClickListener {
+            executeDynamicShellCommand()
+        }
+
+        // 支援鍵盤按下「傳送 / Enter」直接執行指令
+        binding.etShellCmd.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_SEND || actionId == EditorInfo.IME_ACTION_DONE) {
+                executeDynamicShellCommand()
+                true
+            } else {
+                false
+            }
+        }
+    }
+
+    /**
+     * 在 Ubuntu PRoot 環境內動態執行使用者輸入的 bash 指令
+     * 即使 Runner 正在背景運行中也可獨立執行（例如動態補裝 apt 套件或清理 _work 目錄）
+     */
+    private fun executeDynamicShellCommand() {
+        val command = binding.etShellCmd.text?.toString()?.trim().orEmpty()
+        if (command.isEmpty()) return
+
+        if (!installer.isEnvironmentReady()) {
+            Toast.makeText(this, "請先完成「初始化環境」後再執行指令", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        if (shellCmdJob?.isActive == true) {
+            Toast.makeText(this, "上一筆指令仍在執行中，請稍候", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        binding.etShellCmd.setText("")
+        binding.btnRunCmd.isEnabled = false
+        binding.btnRunCmd.text = "執行中..."
+        LogRepository.append("$ $command")
+
+        shellCmdJob = lifecycleScope.launch {
+            try {
+                val exitCode = withContext(Dispatchers.IO) {
+                    proot.runAndWait(
+                        shellCommand = command,
+                        workDir = "/root"
+                    ) { line ->
+                        LogRepository.append("[sh] $line")
+                    }
+                }
+                LogRepository.append("[sh] 指令完成 (exitCode=$exitCode)")
+            } catch (e: Exception) {
+                LogRepository.append("[sh] 執行失敗：${e.message}")
+            } finally {
+                binding.btnRunCmd.isEnabled = true
+                binding.btnRunCmd.text = "執行"
+            }
         }
     }
 

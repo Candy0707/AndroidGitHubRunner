@@ -11,12 +11,26 @@ android {
         applicationId = "com.candy.githubrunner"
         minSdk = 26 // 支援 Android 8.0+ (需要 Os.symlink 與 NotificationChannel)
         targetSdk = 35 // 相容 Android 15
-        versionCode = 1
-        versionName = "1.0.0"
+        // 透過 CI 環境變數自動遞增版本號，確保每次建置都能直接覆蓋更新
+        versionCode = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 1
+        versionName = "1.0.${System.getenv("VERSION_CODE") ?: "0"}"
 
         // 官方 actions/runner 與 Termux proot 僅針對 64 位元 ARM 打包
         ndk {
             abiFilters += listOf("arm64-v8a")
+        }
+    }
+
+    // 固定簽章設定：由 GitHub Actions Secrets 注入，確保每次產出的 APK 簽章一致
+    signingConfigs {
+        create("release") {
+            val ksPath = System.getenv("KEYSTORE_PATH")
+            if (!ksPath.isNullOrBlank() && file(ksPath).exists()) {
+                storeFile = file(ksPath)
+                storePassword = System.getenv("KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("KEY_ALIAS")
+                keyPassword = System.getenv("KEY_PASSWORD")
+            }
         }
     }
 
@@ -27,6 +41,11 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            // 若環境變數有提供 Keystore 則套用固定簽章
+            val ksPath = System.getenv("KEYSTORE_PATH")
+            if (!ksPath.isNullOrBlank() && file(ksPath).exists()) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 

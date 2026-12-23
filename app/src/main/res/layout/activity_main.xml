@@ -66,7 +66,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="10dp"
-        android:maxHeight="260dp">
+        android:maxHeight="230dp">
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -227,5 +227,34 @@
             android:textIsSelectable="true"
             android:textSize="11sp" />
     </ScrollView>
+
+    <!-- 動態指令執行列：可直接輸入 apt / bash 指令動態安裝套件 -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <EditText
+            android:id="@+id/etShellCmd"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="6dp"
+            android:layout_weight="1"
+            android:fontFamily="monospace"
+            android:hint="輸入指令 (例: apt update &amp;&amp; apt install -y golang)"
+            android:imeOptions="actionSend"
+            android:inputType="textNoSuggestions"
+            android:singleLine="true"
+            android:textSize="12sp" />
+
+        <Button
+            android:id="@+id/btnRunCmd"
+            style="@style/Widget.Material3.Button.TonalButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="執行" />
+    </LinearLayout>
 
 </LinearLayout>
